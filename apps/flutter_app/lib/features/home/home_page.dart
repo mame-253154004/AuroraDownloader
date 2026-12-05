@@ -55,7 +55,8 @@ class _HomePageState extends State<HomePage> {
               validator: (value) {
                 final text = value?.trim() ?? '';
                 final uri = Uri.tryParse(text);
-                if (uri == null || !(uri.scheme == 'http' || uri.scheme == 'https')) {
+                if (uri == null ||
+                    !(uri.scheme == 'http' || uri.scheme == 'https')) {
                   return 'Only http/https URLs are allowed.';
                 }
                 return null;

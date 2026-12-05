@@ -40,8 +40,14 @@ class _AuroraAppState extends State<AuroraApp> {
           onDestinationSelected: (index) => setState(() => _index = index),
           destinations: const [
             NavigationDestination(icon: Icon(Icons.home), label: 'Home'),
-            NavigationDestination(icon: Icon(Icons.download), label: 'Downloads'),
-            NavigationDestination(icon: Icon(Icons.privacy_tip), label: 'Privacy'),
+            NavigationDestination(
+              icon: Icon(Icons.download),
+              label: 'Downloads',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.privacy_tip),
+              label: 'Privacy',
+            ),
             NavigationDestination(icon: Icon(Icons.info), label: 'About'),
           ],
         ),
