@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 class SettingsPage extends StatelessWidget {
   const SettingsPage({super.key});
@@ -14,7 +14,9 @@ class SettingsPage extends StatelessWidget {
           SizedBox(height: 12),
           Text('• Telemetry: Disabled (local-first design).'),
           Text('• Sensitive cookies/tokens must not be stored in metadata.'),
-          Text('• Unsupported scope: DRM bypass, cookie theft, unauthorized access.'),
+          Text(
+            '• Unsupported scope: DRM bypass, cookie theft, unauthorized access.',
+          ),
         ],
       ),
     );

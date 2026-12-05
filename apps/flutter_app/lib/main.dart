@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'core/services/download_service.dart';
 import 'features/about/about_page.dart';
@@ -40,8 +40,14 @@ class _AuroraAppState extends State<AuroraApp> {
           onDestinationSelected: (index) => setState(() => _index = index),
           destinations: const [
             NavigationDestination(icon: Icon(Icons.home), label: 'Home'),
-            NavigationDestination(icon: Icon(Icons.download), label: 'Downloads'),
-            NavigationDestination(icon: Icon(Icons.privacy_tip), label: 'Privacy'),
+            NavigationDestination(
+              icon: Icon(Icons.download),
+              label: 'Downloads',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.privacy_tip),
+              label: 'Privacy',
+            ),
             NavigationDestination(icon: Icon(Icons.info), label: 'About'),
           ],
         ),

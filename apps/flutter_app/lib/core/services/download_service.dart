@@ -38,7 +38,11 @@ class MockDownloadService implements DownloadService {
       return;
     }
     final item = _items[index];
-    _items[index] = DownloadItem(id: item.id, url: item.url, status: 'cancelled');
+    _items[index] = DownloadItem(
+      id: item.id,
+      url: item.url,
+      status: 'cancelled',
+    );
     _controller.add(List.unmodifiable(_items));
   }
 
