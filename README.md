@@ -27,7 +27,7 @@ TODO (planlı): DNS çözümleme ve anti-rebinding kontrolleri.
 
 ## Repository yapısı
 - `apps/flutter_app/`: Flutter UI kabuğu (Home/Add, Downloads, Settings/Privacy, About)
-- `rust/core/`: Rust çekirdeği (model, URL policy, downloader prototipi, storage abstraction)
+- `rust/core/`: Rust çekirdeği (model, URL policy, downloader, bellek ve SQLite storage)
 - `docs/`: bridge ve platform notları
 
 ## Kurulum
@@ -68,6 +68,8 @@ flutter test
 - Rust servis/manager katmanı:
   - `rust/core/src/download/manager.rs`
   - `rust/core/src/api/service.rs`
+- Kalıcı depolama:
+  - `rust/core/src/storage/mod.rs` (`SqliteDownloadRepository`, schema migrations)
 - Downloader prototipi:
   - `rust/core/src/download/engine.rs`
   - `.part` geçici dosya + güvenli dosya adı sanitization + cancellation token + retry/timeout + max size
@@ -76,7 +78,7 @@ flutter test
 1. FRB gerçek kod üretimi ve native library packaging
 2. Android foreground service entegrasyonu
 3. iOS URLSession background download entegrasyonu
-4. Kalıcı storage (SQLite migration yönü)
+4. [x] Kalıcı storage (SQLite-backed repository ve schema versioning)
 5. Pause/resume için güvenli metadata tasarımı ve uygulaması
 
 ## Testler

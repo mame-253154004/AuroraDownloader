@@ -4,7 +4,9 @@ use std::time::Duration;
 use aurora_core::download::{DownloadManager, DownloaderConfig};
 use aurora_core::models::{DownloadId, DownloadRequest, DownloadStatus};
 use aurora_core::security::url_policy::{UrlPolicy, UrlPolicyConfig};
-use aurora_core::storage::InMemoryDownloadRepository;
+use aurora_core::storage::{
+    DownloadRepository, InMemoryDownloadRepository, SqliteDownloadRepository,
+};
 use chrono::Utc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -41,7 +43,7 @@ fn make_request(url: String, file: &str) -> DownloadRequest {
 
 async fn wait_for_terminal(manager: &DownloadManager, id: &DownloadId) -> DownloadStatus {
     for _ in 0..100 {
-        if let Some(record) = manager.get(id) {
+        if let Some(record) = manager.get(id).expect("load download") {
             if matches!(
                 record.status,
                 DownloadStatus::Completed | DownloadStatus::Failed | DownloadStatus::Cancelled
@@ -89,6 +91,30 @@ async fn manager_starts_and_completes_download() {
 
     let status = wait_for_terminal(&manager, &id).await;
     assert_eq!(status, DownloadStatus::Completed);
+}
+
+#[test]
+fn sqlite_repository_retains_queued_download_after_reopen() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let database_path = directory.path().join("downloads.sqlite");
+    let repository =
+        Arc::new(SqliteDownloadRepository::open(&database_path).expect("open database"));
+    let manager = DownloadManager::new(repository, test_policy(4096), test_config(4096));
+    let request = make_request(
+        "https://example.com/persisted.bin".to_string(),
+        "persisted.bin",
+    );
+    let id = request.id.clone();
+
+    manager.enqueue(request).expect("enqueue");
+    drop(manager);
+
+    let reopened = SqliteDownloadRepository::open(database_path).expect("reopen database");
+    let record = reopened
+        .get(&id)
+        .expect("load persisted download")
+        .expect("download exists");
+    assert_eq!(record.status, DownloadStatus::Queued);
 }
 
 #[tokio::test]
