@@ -34,11 +34,11 @@ impl CoreDownloadService {
         self.manager.cancel(id)
     }
 
-    pub fn get(&self, id: &DownloadId) -> Option<DownloadRecord> {
+    pub fn get(&self, id: &DownloadId) -> Result<Option<DownloadRecord>, DownloadError> {
         self.manager.get(id)
     }
 
-    pub fn list(&self) -> Vec<DownloadRecord> {
+    pub fn list(&self) -> Result<Vec<DownloadRecord>, DownloadError> {
         self.manager.list()
     }
 }
