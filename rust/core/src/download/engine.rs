@@ -151,7 +151,21 @@ async fn download_once(
 ) -> Result<DownloadRecord, DownloadError> {
     let url = policy.validate(&request.url)?;
 
-    let redirect_policy = Policy::limited(policy.config().max_redirects);
+    let redirect_policy = {
+        let redirect_url_policy = policy.clone();
+        let max_redirects = policy.config().max_redirects;
+        Policy::custom(move |attempt| {
+            if attempt.previous().len() > max_redirects
+                || redirect_url_policy
+                    .validate(attempt.url().as_str())
+                    .is_err()
+            {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        })
+    };
     let client = reqwest::Client::builder()
         .redirect(redirect_policy)
         .timeout(config.timeout)
@@ -175,7 +189,15 @@ async fn download_once(
         .await
         .map_err(|e| DownloadError::Network {
             reason: e.to_string(),
-        })?
+        })?;
+
+    if response.status().is_redirection() {
+        return Err(DownloadError::PolicyViolation {
+            reason: "redirect target was blocked by URL policy or redirect limit".to_string(),
+        });
+    }
+
+    let response = response
         .error_for_status()
         .map_err(|e| DownloadError::Network {
             reason: e.to_string(),
