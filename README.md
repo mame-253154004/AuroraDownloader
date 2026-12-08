@@ -48,11 +48,11 @@ cargo test --workspace
 ### Flutter (SDK kuruluysa)
 ```bash
 cd apps/flutter_app
-flutter create . --platforms=windows,android,ios
 flutter pub get
 dart format lib
 flutter analyze
 flutter test
+flutter build apk --debug
 ```
 
 ## Geliştirme komutları

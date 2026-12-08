@@ -8,15 +8,14 @@ lets users share completed files with the operating system.
 
 ```bash
 cd apps/flutter_app
-flutter create . --platforms=windows,android,ios
 flutter pub get
-flutter run -d windows # or select an Android/iOS device
+flutter run -d windows # or select a connected Android/iOS device
 ```
 
-The first command creates Flutter's native platform runners when they are not
-present in a fresh checkout. Use Flutter 3.50 or newer. Running the Windows
-target additionally requires Visual Studio with the Desktop development with
-C++ workload.
+The Android, iOS, and Windows runners are included in the repository. Use
+Flutter 3.50 or newer. Running the Windows target additionally requires Visual
+Studio with the Desktop development with C++ workload; building or running the
+iOS target requires macOS and Xcode.
 
 Downloads are saved under `AuroraDownloader` in the platform's Downloads
 directory when available, otherwise in the app documents directory. The
@@ -39,4 +38,5 @@ Run the app checks with:
 ```bash
 flutter analyze
 flutter test
+flutter build apk --debug
 ```
