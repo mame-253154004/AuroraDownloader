@@ -14,24 +14,39 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   final _formKey = GlobalKey<FormState>();
   final _controller = TextEditingController();
+  final _fileNameController = TextEditingController();
+  bool _isSubmitting = false;
 
   @override
   void dispose() {
     _controller.dispose();
+    _fileNameController.dispose();
     super.dispose();
   }
 
   Future<void> _submit() async {
-    if (!_formKey.currentState!.validate()) {
-      return;
+    if (_isSubmitting || !_formKey.currentState!.validate()) return;
+    setState(() => _isSubmitting = true);
+    try {
+      await widget.downloadService.enqueueUrl(
+        _controller.text.trim(),
+        fileName: _fileNameController.text.trim().isEmpty
+            ? null
+            : _fileNameController.text.trim(),
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Download started.')));
+      _controller.clear();
+      _fileNameController.clear();
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not start download: $error')),
+      );
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
     }
-
-    await widget.downloadService.enqueueUrl(_controller.text.trim());
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Download queued (placeholder).')),
-    );
-    _controller.clear();
   }
 
   @override
@@ -56,17 +71,39 @@ class _HomePageState extends State<HomePage> {
                 final text = value?.trim() ?? '';
                 final uri = Uri.tryParse(text);
                 if (uri == null ||
+                    !uri.hasAuthority ||
+                    uri.host.isEmpty ||
+                    uri.userInfo.isNotEmpty ||
                     !(uri.scheme == 'http' || uri.scheme == 'https')) {
-                  return 'Only http/https URLs are allowed.';
+                  return 'Enter an HTTP or HTTPS URL without credentials.';
                 }
                 return null;
               },
             ),
             const SizedBox(height: 12),
-            ElevatedButton(onPressed: _submit, child: const Text('Queue')),
+            TextFormField(
+              controller: _fileNameController,
+              decoration: const InputDecoration(
+                labelText: 'File name (optional)',
+                hintText: 'Uses the server file name when empty',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: _isSubmitting ? null : _submit,
+              icon: _isSubmitting
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.download),
+              label: Text(_isSubmitting ? 'Adding...' : 'Download'),
+            ),
             const SizedBox(height: 24),
             const Text(
-              'Privacy: AuroraDownloader is local-first and does not include telemetry in this bootstrap.',
+              'Downloads are saved locally. No telemetry is collected.',
             ),
           ],
         ),
