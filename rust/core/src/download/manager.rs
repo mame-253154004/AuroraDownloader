@@ -44,7 +44,13 @@ impl DownloadManager {
 
     pub fn enqueue(&self, request: DownloadRequest) -> Result<(), DownloadError> {
         self.policy.validate(&request.url)?;
-        if self.repository.get(&request.id).is_some() {
+        let existing =
+            self.repository
+                .get(&request.id)
+                .map_err(|reason| DownloadError::Internal {
+                    reason: format!("failed to check existing download: {reason}"),
+                })?;
+        if existing.is_some() {
             return Err(DownloadError::Internal {
                 reason: "download id already exists".to_string(),
             });
@@ -77,12 +83,15 @@ impl DownloadManager {
     }
 
     pub fn start(&self, request: DownloadRequest) -> Result<(), DownloadError> {
-        let mut record =
-            self.repository
-                .get(&request.id)
-                .ok_or_else(|| DownloadError::Internal {
-                    reason: "download must be enqueued before start".to_string(),
-                })?;
+        let mut record = self
+            .repository
+            .get(&request.id)
+            .map_err(|reason| DownloadError::Internal {
+                reason: format!("failed to load queued download: {reason}"),
+            })?
+            .ok_or_else(|| DownloadError::Internal {
+                reason: "download must be enqueued before start".to_string(),
+            })?;
 
         let started_at = Utc::now();
         record.status = DownloadStatus::Running;
@@ -157,7 +166,16 @@ impl DownloadManager {
                 },
             };
 
-            let _ = repository.update(final_record);
+            if let Err(reason) = repository.update(final_record) {
+                if let Some(sink) = sink.as_deref() {
+                    sink.on_event(crate::download::engine::DownloadEvent::Failed {
+                        id: request_for_task.id.clone(),
+                        error: DownloadError::Internal {
+                            reason: format!("failed to persist terminal download state: {reason}"),
+                        },
+                    });
+                }
+            }
             if let Ok(mut guard) = active.lock() {
                 guard.remove(&request_for_task.id);
             }
@@ -184,7 +202,13 @@ impl DownloadManager {
             return Ok(true);
         }
 
-        if let Some(mut record) = self.repository.get(id) {
+        let record = self
+            .repository
+            .get(id)
+            .map_err(|reason| DownloadError::Internal {
+                reason: format!("failed to load download for cancellation: {reason}"),
+            })?;
+        if let Some(mut record) = record {
             if matches!(
                 record.status,
                 DownloadStatus::Queued | DownloadStatus::Running
@@ -204,12 +228,20 @@ impl DownloadManager {
         Ok(false)
     }
 
-    pub fn list(&self) -> Vec<DownloadRecord> {
-        self.repository.list()
+    pub fn list(&self) -> Result<Vec<DownloadRecord>, DownloadError> {
+        self.repository
+            .list()
+            .map_err(|reason| DownloadError::Internal {
+                reason: format!("failed to list downloads: {reason}"),
+            })
     }
 
-    pub fn get(&self, id: &DownloadId) -> Option<DownloadRecord> {
-        self.repository.get(id)
+    pub fn get(&self, id: &DownloadId) -> Result<Option<DownloadRecord>, DownloadError> {
+        self.repository
+            .get(id)
+            .map_err(|reason| DownloadError::Internal {
+                reason: format!("failed to load download: {reason}"),
+            })
     }
 }
 
@@ -250,7 +282,7 @@ mod tests {
 
         manager.enqueue(request).expect("enqueue");
 
-        let entries = manager.list();
+        let entries = manager.list().expect("list downloads");
         let record = entries
             .iter()
             .find(|item| item.id == id)
@@ -274,7 +306,10 @@ mod tests {
         let cancelled = manager.cancel(&id).expect("cancel");
 
         assert!(cancelled);
-        let record = manager.get(&id).expect("record exists");
+        let record = manager
+            .get(&id)
+            .expect("load record")
+            .expect("record exists");
         assert_eq!(record.status, DownloadStatus::Cancelled);
     }
 
