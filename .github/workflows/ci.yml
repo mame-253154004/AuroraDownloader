@@ -29,7 +29,7 @@ jobs:
         id: setup_flutter
         uses: subosito/flutter-action@v2
         with:
-          channel: stable
+          flutter-version: 3.50.2
         continue-on-error: true
       - name: Check Flutter availability
         id: flutter_check
@@ -60,3 +60,33 @@ jobs:
         if: steps.flutter_check.outputs.available == 'true'
         working-directory: apps/flutter_app
         run: flutter build apk --debug
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.2
+      - name: Flutter pub get
+        working-directory: apps/flutter_app
+        run: flutter pub get
+      - name: Flutter Windows debug build
+        working-directory: apps/flutter_app
+        run: flutter build windows --debug
+
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.2
+      - name: Flutter pub get
+        working-directory: apps/flutter_app
+        run: flutter pub get
+      - name: Flutter iOS simulator build
+        working-directory: apps/flutter_app
+        run: flutter build ios --simulator --no-codesign
