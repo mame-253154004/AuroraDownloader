@@ -22,7 +22,7 @@ class SettingsPage extends StatelessWidget {
           const Text(
             '• Cookies and browser sessions are never collected or stored.',
           ),
-          Text(
+          const Text(
             '• Unsupported scope: DRM bypass, cookie theft, unauthorized access.',
           ),
           const SizedBox(height: 12),

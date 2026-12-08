@@ -36,7 +36,7 @@ void main() {
             ..statusCode = HttpStatus.ok
             ..headers.contentLength = 11
             ..headers.set(
-              HttpHeaders.contentDispositionHeader,
+              'content-disposition',
               'attachment; filename="server-name.bin"',
             );
           request.response.add('hello world'.codeUnits);

@@ -7,6 +7,22 @@ import 'package:path/path.dart' as p;
 
 enum DownloadStatus { queued, running, completed, failed, cancelled }
 
+String _requiredString(Map<String, dynamic> json, String key) {
+  final value = json[key];
+  if (value is! String || value.isEmpty) {
+    throw FormatException('Saved download history field "$key" is invalid.');
+  }
+  return value;
+}
+
+int _requiredInt(Map<String, dynamic> json, String key) {
+  final value = json[key];
+  if (value is! int || value < 0) {
+    throw FormatException('Saved download history field "$key" is invalid.');
+  }
+  return value;
+}
+
 class DownloadItem {
   const DownloadItem({
     required this.id,
@@ -371,7 +387,7 @@ class FileDownloadService implements DownloadService {
       }
 
       final headerFileName = _fileNameFromHeader(
-        response.headers.value(HttpHeaders.contentDispositionHeader),
+        response.headers.value('content-disposition'),
       );
       final fileName = _sanitizeFileName(
         headerFileName == null || headerFileName.isEmpty
@@ -753,22 +769,6 @@ class FileDownloadService implements DownloadService {
     final random = Random.secure();
     return '${DateTime.now().microsecondsSinceEpoch}-'
         '${random.nextInt(1 << 32).toRadixString(16)}';
-  }
-
-  static String _requiredString(Map<String, dynamic> json, String key) {
-    final value = json[key];
-    if (value is! String || value.isEmpty) {
-      throw FormatException('Saved download history field "$key" is invalid.');
-    }
-    return value;
-  }
-
-  static int _requiredInt(Map<String, dynamic> json, String key) {
-    final value = json[key];
-    if (value is! int || value < 0) {
-      throw FormatException('Saved download history field "$key" is invalid.');
-    }
-    return value;
   }
 
   static String _errorMessage(Object error) {
