@@ -40,6 +40,21 @@ jobs:
             echo "available=false" >> "$GITHUB_OUTPUT"
             echo "Flutter SDK not available; flutter analyze/test steps are skipped."
           fi
+      - name: Generate native platform scaffolds
+        if: steps.flutter_check.outputs.available == 'true'
+        working-directory: apps/flutter_app
+        run: flutter create . --platforms=android,ios,windows
+      - name: Upload native platform scaffolds
+        if: steps.flutter_check.outputs.available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: flutter-platform-scaffolds
+          path: |
+            apps/flutter_app/android/
+            apps/flutter_app/ios/
+            apps/flutter_app/windows/
+            apps/flutter_app/pubspec.lock
+          if-no-files-found: error
       - name: Flutter pub get
         if: steps.flutter_check.outputs.available == 'true'
         working-directory: apps/flutter_app
