@@ -216,7 +216,10 @@ class FileDownloadService implements DownloadService {
   @override
   Future<String> enqueueUrl(String rawUrl, {String? fileName}) async {
     _ensureInitialized();
-    final uri = _parseAndValidateUrl(rawUrl);
+    final uri = _parseAndValidateUrl(
+      rawUrl,
+      allowLocalNetwork: allowLocalNetworkForTesting,
+    );
     await _validateResolvedHost(uri);
 
     final id = _newId();
@@ -356,7 +359,10 @@ class FileDownloadService implements DownloadService {
       );
       await _setItem(item);
 
-      var uri = _parseAndValidateUrl(item.url);
+      var uri = _parseAndValidateUrl(
+        item.url,
+        allowLocalNetwork: allowLocalNetworkForTesting,
+      );
       var response = await _openResponse(uri, cancellation);
       var redirects = 0;
       while (_isRedirect(response.statusCode)) {
@@ -367,7 +373,10 @@ class FileDownloadService implements DownloadService {
             'The server returned an invalid or excessive redirect.',
           );
         }
-        uri = _parseAndValidateUrl(uri.resolve(location).toString());
+        uri = _parseAndValidateUrl(
+          uri.resolve(location).toString(),
+          allowLocalNetwork: allowLocalNetworkForTesting,
+        );
         await _validateResolvedHost(uri);
         redirects++;
         response = await _openResponse(uri, cancellation);
@@ -570,7 +579,10 @@ class FileDownloadService implements DownloadService {
     }
   }
 
-  static Uri _parseAndValidateUrl(String rawUrl) {
+  static Uri _parseAndValidateUrl(
+    String rawUrl, {
+    bool allowLocalNetwork = false,
+  }) {
     final uri = Uri.tryParse(rawUrl.trim());
     if (uri == null ||
         !uri.hasAuthority ||
@@ -582,13 +594,14 @@ class FileDownloadService implements DownloadService {
       );
     }
     final host = uri.host.toLowerCase().replaceFirst(RegExp(r'\.$'), '');
-    if (host == 'localhost' ||
-        host.endsWith('.localhost') ||
-        host.endsWith('.local')) {
+    if (!allowLocalNetwork &&
+        (host == 'localhost' ||
+            host.endsWith('.localhost') ||
+            host.endsWith('.local'))) {
       throw const FormatException('Local network URLs are blocked by default.');
     }
     final address = InternetAddress.tryParse(uri.host);
-    if (address != null && _isBlockedAddress(address)) {
+    if (!allowLocalNetwork && address != null && _isBlockedAddress(address)) {
       throw const FormatException(
         'Local and reserved IP addresses are blocked.',
       );
