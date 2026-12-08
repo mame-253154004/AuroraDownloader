@@ -119,3 +119,7 @@ app.*.symbols
 !/packages/flutter_tools/test/data/dart_dependencies_test/**/.packages
 !/dev/ci/**/Gemfile.lock
 !Cargo.lock
+!apps/flutter_app/android/gradlew
+!apps/flutter_app/android/gradlew.bat
+!apps/flutter_app/android/gradle/wrapper/gradle-wrapper.jar
+*.iml
