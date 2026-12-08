@@ -25,6 +25,9 @@ through the native share sheet.
 The app accepts direct HTTP and HTTPS file URLs. It does not extract media from
 websites, use browser cookies, bypass DRM, or access private content. Local and
 reserved network addresses, URL credentials, and unsafe file names are rejected.
+Before each request, the app resolves and validates the host, then connects
+directly to that validated address to prevent DNS rebinding. Proxy connections
+are disabled so the checked destination cannot be replaced by a proxy.
 History contains the complete download URL, including its query string, so
 signed URLs can contain secrets and should be treated as sensitive. No
 authentication cookies or browser sessions are collected.

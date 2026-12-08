@@ -17,7 +17,9 @@ Bu sürümde aşağıdaki risklere ilk katman koruma eklenmiştir:
 - Güvensiz dosya adları ve path traversal denemeleri
 - Sınırsız redirect ve dosya boyutu riskleri için konfigürasyon modeli
 
-TODO (planlı): DNS çözümleme ve anti-rebinding kontrolleri.
+Flutter indirme servisi DNS sonuçlarını doğrular ve gerçek soket bağlantısını
+doğrulanmış adrese sabitler; proxy bağlantıları kapalıdır. Rust çekirdeğine bu
+DNS/anti-rebinding korumasının eklenmesi hâlâ planlanmaktadır.
 
 ## Kapsam dışı özellikler
 - DRM bypass

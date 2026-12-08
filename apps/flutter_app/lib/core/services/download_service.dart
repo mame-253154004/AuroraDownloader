@@ -7,6 +7,10 @@ import 'package:path/path.dart' as p;
 
 enum DownloadStatus { queued, running, completed, failed, cancelled }
 
+typedef HostResolverForTesting = Future<List<InternetAddress>> Function(
+  String host,
+);
+
 String _requiredString(Map<String, dynamic> json, String key) {
   final value = json[key];
   if (value is! String || value.isEmpty) {
@@ -129,13 +133,25 @@ class FileDownloadService implements DownloadService {
     HttpClient? httpClient,
     this.maxDownloadBytes = 2 * 1024 * 1024 * 1024,
     this.allowLocalNetworkForTesting = false,
-  }) : _httpClient = httpClient ?? HttpClient() {
+    HostResolverForTesting? resolveHostForTesting,
+  }) : _httpClient = httpClient ?? HttpClient(),
+       _resolveHost =
+           resolveHostForTesting ?? ((host) => InternetAddress.lookup(host)) {
+    if (maxDownloadBytes <= 0) {
+      throw ArgumentError.value(
+        maxDownloadBytes,
+        'maxDownloadBytes',
+        'Must be greater than zero.',
+      );
+    }
     _directory = Directory(directory.absolute.path);
     _httpClient
       ..autoUncompress = false
       ..connectionTimeout = const Duration(seconds: 20)
       ..idleTimeout = const Duration(seconds: 30)
       ..maxConnectionsPerHost = 2;
+    _httpClient.findProxy = (_) => 'DIRECT';
+    _httpClient.connectionFactory = _connectToValidatedAddress;
   }
 
   static const _historyVersion = 1;
@@ -145,8 +161,10 @@ class FileDownloadService implements DownloadService {
 
   late final Directory _directory;
   final HttpClient _httpClient;
+  final HostResolverForTesting _resolveHost;
   final int maxDownloadBytes;
   final bool allowLocalNetworkForTesting;
+  final Map<String, InternetAddress> _validatedAddresses = {};
   final Map<String, DownloadItem> _items = {};
   final Map<String, Completer<void>> _cancellations = {};
   final StreamController<List<DownloadItem>> _updates =
@@ -220,8 +238,6 @@ class FileDownloadService implements DownloadService {
       rawUrl,
       allowLocalNetwork: allowLocalNetworkForTesting,
     );
-    await _validateResolvedHost(uri);
-
     final id = _newId();
     final item = DownloadItem(
       id: id,
@@ -367,7 +383,7 @@ class FileDownloadService implements DownloadService {
       var redirects = 0;
       while (_isRedirect(response.statusCode)) {
         final location = response.headers.value(HttpHeaders.locationHeader);
-        await response.drain<void>();
+        await _discardResponse(response);
         if (location == null || redirects >= _maxRedirects) {
           throw const FormatException(
             'The server returned an invalid or excessive redirect.',
@@ -377,19 +393,18 @@ class FileDownloadService implements DownloadService {
           uri.resolve(location).toString(),
           allowLocalNetwork: allowLocalNetworkForTesting,
         );
-        await _validateResolvedHost(uri);
         redirects++;
         response = await _openResponse(uri, cancellation);
       }
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        await response.drain<void>();
+        await _discardResponse(response);
         throw HttpException('The server returned HTTP ${response.statusCode}.');
       }
 
       final contentLength = response.contentLength;
       if (contentLength > maxDownloadBytes) {
-        await response.drain<void>();
+        await _discardResponse(response);
         throw const HttpException(
           'The file exceeds the configured 2 GB limit.',
         );
@@ -463,13 +478,21 @@ class FileDownloadService implements DownloadService {
       final savedFile = await partialFile.rename(target.path);
       partialFile = null;
 
-      await _setItem(
-        item.copyWith(
-          status: DownloadStatus.completed,
-          destinationPath: savedFile.path,
-          clearError: true,
-        ),
+      final completedItem = item.copyWith(
+        status: DownloadStatus.completed,
+        destinationPath: savedFile.path,
+        clearError: true,
       );
+      _items[completedItem.id] = completedItem;
+      _publish();
+      try {
+        await _persist();
+      } catch (error) {
+        _errors.add(
+          'Download completed, but its history could not be saved: '
+          '${_errorMessage(error)}',
+        );
+      }
     } on _DownloadCancelled {
       await _cleanupPartial(responseIterator, output, partialFile);
       output = null;
@@ -548,36 +571,97 @@ class FileDownloadService implements DownloadService {
     Completer<void> cancellation,
   ) async {
     if (cancellation.isCompleted) throw const _DownloadCancelled();
-    await _validateResolvedHost(uri);
-    final request = await _httpClient
-        .getUrl(uri)
-        .timeout(const Duration(seconds: 30));
-    request.followRedirects = false;
-    request.headers.set(HttpHeaders.acceptHeader, '*/*');
-    request.headers.set(HttpHeaders.userAgentHeader, 'AuroraDownloader/0.1');
-    if (cancellation.isCompleted) {
-      request.abort();
-      throw const _DownloadCancelled();
-    }
+    await _validateResolvedHost(uri, cancellation);
+    HttpClientRequest? request;
     try {
+      final openedRequest = await _httpClient
+          .getUrl(uri)
+          .timeout(const Duration(seconds: 30));
+      request = openedRequest;
+      openedRequest.followRedirects = false;
+      openedRequest.headers.set(HttpHeaders.acceptHeader, '*/*');
+      openedRequest.headers.set(
+        HttpHeaders.userAgentHeader,
+        'AuroraDownloader/0.1',
+      );
+      if (cancellation.isCompleted) throw const _DownloadCancelled();
       return await Future.any<HttpClientResponse>([
-        request.close().timeout(const Duration(seconds: 30)),
+        openedRequest.close().timeout(const Duration(seconds: 30)),
         cancellation.future.then((_) => throw const _DownloadCancelled()),
       ]);
-    } on _DownloadCancelled {
-      request.abort();
+    } catch (_) {
+      request?.abort();
       rethrow;
+    } finally {
+      _validatedAddresses.remove(_hostKey(uri));
     }
   }
 
-  Future<void> _validateResolvedHost(Uri uri) async {
-    if (allowLocalNetworkForTesting) return;
-    final addresses = await InternetAddress.lookup(uri.host);
-    if (addresses.isEmpty || addresses.any(_isBlockedAddress)) {
+  Future<void> _validateResolvedHost(
+    Uri uri,
+    Completer<void> cancellation,
+  ) async {
+    final addresses = await Future.any<List<InternetAddress>>([
+      _resolveHost(uri.host).timeout(const Duration(seconds: 10)),
+      cancellation.future.then((_) => throw const _DownloadCancelled()),
+    ]);
+    if (addresses.isEmpty ||
+        (!allowLocalNetworkForTesting && addresses.any(_isBlockedAddress))) {
       throw const FormatException(
         'The URL resolves to a blocked local or reserved address.',
       );
     }
+    _validatedAddresses[_hostKey(uri)] = addresses.first;
+  }
+
+  Future<ConnectionTask<Socket>> _connectToValidatedAddress(
+    Uri uri,
+    String? proxyHost,
+    int? proxyPort,
+  ) async {
+    if (proxyHost != null || proxyPort != null) {
+      throw const HttpException(
+        'Proxy connections are not supported for validated downloads.',
+      );
+    }
+    final address = _validatedAddresses[_hostKey(uri)];
+    if (address == null) {
+      throw StateError('Resolve and validate the host before connecting.');
+    }
+    final connection = await Socket.startConnect(address, uri.port);
+    if (uri.scheme != 'https') return connection;
+
+    Socket? socket;
+    var cancelled = false;
+    final Future<Socket> secureSocket = connection.socket.then((
+      connectedSocket,
+    ) {
+      socket = connectedSocket;
+      if (cancelled) {
+        connectedSocket.destroy();
+        throw const SocketException('Connection attempt was cancelled.');
+      }
+      return SecureSocket.secure(connectedSocket, host: uri.host);
+    });
+    return ConnectionTask.fromSocket(secureSocket, () {
+      cancelled = true;
+      connection.cancel();
+      socket?.destroy();
+    });
+  }
+
+  Future<void> _discardResponse(HttpClientResponse response) async {
+    await response
+        .listen(
+          (_) {},
+          onError: (Object error, StackTrace stackTrace) {
+            _errors.add(
+              'Could not discard an HTTP response body: '
+              '${_errorMessage(error)}',
+            );
+          },
+        )
+        .cancel();
   }
 
   static Uri _parseAndValidateUrl(
@@ -609,6 +693,8 @@ class FileDownloadService implements DownloadService {
     }
     return uri;
   }
+
+  static String _hostKey(Uri uri) => '${uri.host.toLowerCase()}|${uri.port}';
 
   static bool _isBlockedAddress(InternetAddress address) {
     final bytes = address.rawAddress;

@@ -94,6 +94,61 @@ void main() {
       expect(await productionService.watchDownloads().first, isEmpty);
     });
 
+    test('blocks hostnames that resolve to local addresses', () async {
+      final productionService = FileDownloadService(
+        directory: directory,
+        resolveHostForTesting: (_) async => [InternetAddress.loopbackIPv4],
+      );
+      await productionService.initialize();
+      addTearDown(productionService.dispose);
+      final error = productionService.watchErrors().first.timeout(
+        const Duration(seconds: 5),
+      );
+
+      await productionService.enqueueUrl('https://blocked.example/file');
+
+      expect(await error, contains('blocked local or reserved address'));
+      final item = (await productionService.watchDownloads().firstWhere(
+        (items) => items.single.status == DownloadStatus.failed,
+      )).single;
+      expect(item.status, DownloadStatus.failed);
+    });
+
+    test('connects to the address returned by host validation', () async {
+      await service.dispose();
+      var resolutions = 0;
+      service = FileDownloadService(
+        directory: directory,
+        allowLocalNetworkForTesting: true,
+        resolveHostForTesting: (host) async {
+          expect(host, 'pinned.example');
+          resolutions++;
+          return [InternetAddress.loopbackIPv4];
+        },
+      );
+      await service.initialize();
+      server.listen((request) async {
+        request.response
+          ..statusCode = HttpStatus.ok
+          ..headers.contentLength = 4;
+        request.response.add('data'.codeUnits);
+        await request.response.close();
+      });
+
+      final completion = service
+          .watchDownloads()
+          .firstWhere(
+            (items) =>
+                items.any((item) => item.status == DownloadStatus.completed),
+          )
+          .timeout(const Duration(seconds: 5));
+      await service.enqueueUrl('http://pinned.example:${server.port}/file');
+
+      final item = (await completion).single;
+      expect(item.status, DownloadStatus.completed);
+      expect(resolutions, 1);
+    });
+
     test('cancels a running download and removes its partial file', () async {
       final responseStarted = Completer<void>();
       server.listen((request) async {
@@ -171,6 +226,41 @@ void main() {
         (items) => items.single.status == DownloadStatus.failed,
       )).single;
       expect(item.status, DownloadStatus.failed);
+    });
+
+    test('does not wait for a redirect response body to finish', () async {
+      var requests = 0;
+      server.listen((request) async {
+        requests++;
+        if (requests == 1) {
+          request.response
+            ..statusCode = HttpStatus.found
+            ..headers.set(HttpHeaders.locationHeader, '/file')
+            ..headers.contentLength = 1024;
+          request.response.add([1]);
+          await request.response.flush();
+          return;
+        }
+
+        request.response
+          ..statusCode = HttpStatus.ok
+          ..headers.contentLength = 4;
+        request.response.add('data'.codeUnits);
+        await request.response.close();
+      });
+
+      final completion = service
+          .watchDownloads()
+          .firstWhere(
+            (items) =>
+                items.any((item) => item.status == DownloadStatus.completed),
+          )
+          .timeout(const Duration(seconds: 5));
+      await service.enqueueUrl('http://127.0.0.1:${server.port}/redirect');
+
+      final item = (await completion).single;
+      expect(item.status, DownloadStatus.completed);
+      expect(requests, 2);
     });
 
     test('sanitizes filenames and never overwrites an existing file', () async {
