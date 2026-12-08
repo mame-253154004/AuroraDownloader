@@ -398,12 +398,13 @@ class FileDownloadService implements DownloadService {
       final headerFileName = _fileNameFromHeader(
         response.headers.value('content-disposition'),
       );
-      final fileName = _sanitizeFileName(
+      var fileName = _sanitizeFileName(
         headerFileName == null || headerFileName.isEmpty
             ? item.fileName
             : headerFileName,
       );
       final target = await _availableTarget(fileName);
+      fileName = p.basename(target.path);
       partialFile = File(p.join(_directory.path, '.${item.id}.part'));
       if (await partialFile.exists()) await partialFile.delete();
       output = await partialFile.open(mode: FileMode.writeOnly);
