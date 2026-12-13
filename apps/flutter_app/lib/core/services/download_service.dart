@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 enum DownloadStatus { queued, running, completed, failed, cancelled }
@@ -128,15 +129,43 @@ abstract class DownloadService {
 }
 
 class FileDownloadService implements DownloadService {
-  FileDownloadService({
+  factory FileDownloadService({
+    required Directory directory,
+    int maxDownloadBytes = defaultMaxDownloadBytes,
+  }) {
+    return FileDownloadService._(
+      directory: directory,
+      httpClient: HttpClient(),
+      maxDownloadBytes: maxDownloadBytes,
+      allowLocalNetwork: false,
+      resolveHost: InternetAddress.lookup,
+    );
+  }
+
+  @visibleForTesting
+  factory FileDownloadService.forTesting({
     required Directory directory,
     HttpClient? httpClient,
-    this.maxDownloadBytes = 2 * 1024 * 1024 * 1024,
-    this.allowLocalNetworkForTesting = false,
-    HostResolverForTesting? resolveHostForTesting,
-  }) : _httpClient = httpClient ?? HttpClient(),
-       _resolveHost =
-           resolveHostForTesting ?? ((host) => InternetAddress.lookup(host)) {
+    int maxDownloadBytes = defaultMaxDownloadBytes,
+    bool allowLocalNetwork = false,
+    HostResolverForTesting? resolveHost,
+  }) {
+    return FileDownloadService._(
+      directory: directory,
+      httpClient: httpClient ?? HttpClient(),
+      maxDownloadBytes: maxDownloadBytes,
+      allowLocalNetwork: allowLocalNetwork,
+      resolveHost: resolveHost ?? InternetAddress.lookup,
+    );
+  }
+
+  FileDownloadService._({
+    required Directory directory,
+    required this._httpClient,
+    required this.maxDownloadBytes,
+    required this._allowLocalNetwork,
+    required this._resolveHost,
+  }) {
     if (maxDownloadBytes <= 0) {
       throw ArgumentError.value(
         maxDownloadBytes,
@@ -154,6 +183,7 @@ class FileDownloadService implements DownloadService {
     _httpClient.connectionFactory = _connectToValidatedAddress;
   }
 
+  static const defaultMaxDownloadBytes = 2 * 1024 * 1024 * 1024;
   static const _historyVersion = 1;
   static const _maxRedirects = 5;
   static const _historyFileName = 'downloads.json';
@@ -163,7 +193,7 @@ class FileDownloadService implements DownloadService {
   final HttpClient _httpClient;
   final HostResolverForTesting _resolveHost;
   final int maxDownloadBytes;
-  final bool allowLocalNetworkForTesting;
+  final bool _allowLocalNetwork;
   final Map<String, InternetAddress> _validatedAddresses = {};
   final Map<String, DownloadItem> _items = {};
   final Map<String, Completer<void>> _cancellations = {};
@@ -236,7 +266,7 @@ class FileDownloadService implements DownloadService {
     _ensureInitialized();
     final uri = _parseAndValidateUrl(
       rawUrl,
-      allowLocalNetwork: allowLocalNetworkForTesting,
+      allowLocalNetwork: _allowLocalNetwork,
     );
     final id = _newId();
     final item = DownloadItem(
@@ -377,7 +407,7 @@ class FileDownloadService implements DownloadService {
 
       var uri = _parseAndValidateUrl(
         item.url,
-        allowLocalNetwork: allowLocalNetworkForTesting,
+        allowLocalNetwork: _allowLocalNetwork,
       );
       var response = await _openResponse(uri, cancellation);
       var redirects = 0;
@@ -391,7 +421,7 @@ class FileDownloadService implements DownloadService {
         }
         uri = _parseAndValidateUrl(
           uri.resolve(location).toString(),
-          allowLocalNetwork: allowLocalNetworkForTesting,
+          allowLocalNetwork: _allowLocalNetwork,
         );
         redirects++;
         response = await _openResponse(uri, cancellation);
@@ -405,9 +435,7 @@ class FileDownloadService implements DownloadService {
       final contentLength = response.contentLength;
       if (contentLength > maxDownloadBytes) {
         await _discardResponse(response);
-        throw const HttpException(
-          'The file exceeds the configured 2 GB limit.',
-        );
+        throw _sizeLimitExceeded();
       }
 
       final headerFileName = _fileNameFromHeader(
@@ -450,9 +478,7 @@ class FileDownloadService implements DownloadService {
         final chunk = iterator.current;
         final downloadedBytes = item.downloadedBytes + chunk.length;
         if (downloadedBytes > maxDownloadBytes) {
-          throw const HttpException(
-            'The file exceeds the configured 2 GB limit.',
-          );
+          throw _sizeLimitExceeded();
         }
         await output.writeFrom(chunk);
         item = item.copyWith(downloadedBytes: downloadedBytes);
@@ -574,9 +600,22 @@ class FileDownloadService implements DownloadService {
     await _validateResolvedHost(uri, cancellation);
     HttpClientRequest? request;
     try {
-      final openedRequest = await _httpClient
-          .getUrl(uri)
-          .timeout(const Duration(seconds: 30));
+      final openingRequest = _httpClient.getUrl(uri);
+      late final HttpClientRequest openedRequest;
+      try {
+        openedRequest = await Future.any<HttpClientRequest>([
+          openingRequest.timeout(const Duration(seconds: 30)),
+          cancellation.future.then((_) => throw const _DownloadCancelled()),
+        ]);
+      } catch (_) {
+        unawaited(
+          openingRequest.then<void>(
+            (request) => request.abort(),
+            onError: (Object _) {},
+          ),
+        );
+        rethrow;
+      }
       request = openedRequest;
       openedRequest.followRedirects = false;
       openedRequest.headers.set(HttpHeaders.acceptHeader, '*/*');
@@ -606,7 +645,7 @@ class FileDownloadService implements DownloadService {
       cancellation.future.then((_) => throw const _DownloadCancelled()),
     ]);
     if (addresses.isEmpty ||
-        (!allowLocalNetworkForTesting && addresses.any(_isBlockedAddress))) {
+        (!_allowLocalNetwork && addresses.any(_isBlockedAddress))) {
       throw const FormatException(
         'The URL resolves to a blocked local or reserved address.',
       );
@@ -715,34 +754,29 @@ class FileDownloadService implements DownloadService {
           first >= 224;
     }
 
-    final isUnspecified = bytes.every((byte) => byte == 0);
-    final isLoopback =
-        bytes.take(15).every((byte) => byte == 0) && bytes.last == 1;
-    final isUniqueLocal = (bytes[0] & 0xfe) == 0xfc;
-    final isLinkLocal = bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80;
-    final isMulticast = bytes[0] == 0xff;
-    final isDocumentation =
-        bytes[0] == 0x20 &&
-        bytes[1] == 0x01 &&
-        bytes[2] == 0x0d &&
-        bytes[3] == 0xb8;
     final isIpv4Mapped =
         bytes.take(10).every((byte) => byte == 0) &&
         bytes[10] == 0xff &&
         bytes[11] == 0xff;
     final isIpv4Compatible = bytes.take(12).every((byte) => byte == 0);
-    if (isIpv4Mapped || isIpv4Compatible) {
-      return _isBlockedAddress(
-        InternetAddress.fromRawAddress(bytes.sublist(12)),
-      );
+    final isGlobalUnicast = (bytes[0] & 0xe0) == 0x20;
+    if (isIpv4Mapped ||
+        isIpv4Compatible ||
+        !isGlobalUnicast ||
+        (bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] <= 0x01) ||
+        (bytes[0] == 0x20 && bytes[1] == 0x02)) {
+      return true;
     }
-    return isUnspecified ||
-        isLoopback ||
-        isUniqueLocal ||
-        isLinkLocal ||
-        isMulticast ||
-        isDocumentation;
+
+    return bytes[0] == 0x20 &&
+        bytes[1] == 0x01 &&
+        bytes[2] == 0x0d &&
+        bytes[3] == 0xb8;
   }
+
+  HttpException _sizeLimitExceeded() => HttpException(
+    'The file exceeds the configured maximum of $maxDownloadBytes bytes.',
+  );
 
   bool _isInDownloadDirectory(String path) {
     final absolutePath = p.normalize(p.absolute(path));
@@ -847,6 +881,7 @@ class FileDownloadService implements DownloadService {
 
   static String _sanitizeFileName(String requested) {
     var name = requested
+        .trim()
         .replaceAll(RegExp(r'[/\\\x00-\x1f<>:"|?*]'), '_')
         .replaceAll(RegExp(r'^\.+'), '')
         .trim();

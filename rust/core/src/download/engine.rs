@@ -12,6 +12,7 @@ use crate::models::{
     DownloadError, DownloadId, DownloadProgress, DownloadRecord, DownloadRequest, DownloadStatus,
 };
 use crate::security::url_policy::UrlPolicy;
+use uuid::Uuid;
 
 #[derive(Debug, Clone)]
 pub struct DownloaderConfig {
@@ -89,6 +90,14 @@ pub async fn download_http(
     let mut last_err = None;
 
     while attempts <= config.max_retries {
+        if cancellation_token.is_cancelled() {
+            if let Some(sink) = sink {
+                sink.on_event(DownloadEvent::Cancelled {
+                    id: request.id.clone(),
+                });
+            }
+            return Err(DownloadError::Cancelled);
+        }
         match download_once(
             request,
             destination_dir,
@@ -109,15 +118,32 @@ pub async fn download_http(
                         reason: format!("{err:?}"),
                     });
                 }
-                tokio::time::sleep(config.retry_delay).await;
+                tokio::select! {
+                    _ = cancellation_token.cancelled() => {
+                        if let Some(sink) = sink {
+                            sink.on_event(DownloadEvent::Cancelled {
+                                id: request.id.clone(),
+                            });
+                        }
+                        return Err(DownloadError::Cancelled);
+                    }
+                    _ = tokio::time::sleep(config.retry_delay) => {}
+                }
                 last_err = Some(err);
             }
             Err(err) => {
                 if let Some(sink) = sink {
-                    sink.on_event(DownloadEvent::Failed {
-                        id: request.id.clone(),
-                        error: err.clone(),
-                    });
+                    match &err {
+                        DownloadError::Cancelled => {
+                            sink.on_event(DownloadEvent::Cancelled {
+                                id: request.id.clone(),
+                            });
+                        }
+                        _ => sink.on_event(DownloadEvent::Failed {
+                            id: request.id.clone(),
+                            error: err.clone(),
+                        }),
+                    }
                 }
                 return Err(err);
             }
@@ -181,15 +207,16 @@ async fn download_once(
         })?;
 
     let target_path = safe_target_path(destination_dir, &request.requested_file_name)?;
-    let part_path = target_path.with_extension("part");
+    let part_path = destination_dir.join(format!(".{}.part", Uuid::new_v4()));
 
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| DownloadError::Network {
-            reason: e.to_string(),
-        })?;
+    let response = tokio::select! {
+        _ = cancellation_token.cancelled() => return Err(DownloadError::Cancelled),
+        response = client.get(url).send() => {
+            response.map_err(|e| DownloadError::Network {
+                reason: e.to_string(),
+            })?
+        }
+    };
 
     if response.status().is_redirection() {
         return Err(DownloadError::PolicyViolation {
@@ -204,7 +231,7 @@ async fn download_once(
         })?;
 
     let total_bytes = response.content_length();
-    let max_allowed = request.max_bytes.unwrap_or(
+    let max_allowed = request.max_bytes.unwrap_or(u64::MAX).min(
         config
             .max_download_size_bytes
             .min(policy.config().max_download_size_bytes),
@@ -233,57 +260,80 @@ async fn download_once(
             })?;
 
     let mut stream = response.bytes_stream();
-    let mut downloaded: u64 = 0;
-
-    while let Some(next_chunk) = stream.next().await {
-        if cancellation_token.is_cancelled() {
-            let _ = tokio::fs::remove_file(&part_path).await;
-            if let Some(sink) = sink {
-                sink.on_event(DownloadEvent::Cancelled {
-                    id: request.id.clone(),
-                });
-            }
-            return Err(DownloadError::Cancelled);
-        }
-
-        let chunk = next_chunk.map_err(|e| DownloadError::Network {
-            reason: e.to_string(),
-        })?;
-
-        downloaded = downloaded.saturating_add(chunk.len() as u64);
-        if downloaded > max_allowed {
-            let _ = tokio::fs::remove_file(&part_path).await;
-            return Err(DownloadError::SizeLimitExceeded {
-                max_bytes: max_allowed,
-            });
-        }
-
-        part_file
-            .write_all(&chunk)
-            .await
-            .map_err(|e| DownloadError::Io {
+    let transfer_result = async {
+        let mut downloaded: u64 = 0;
+        loop {
+            let next_chunk = tokio::select! {
+                _ = cancellation_token.cancelled() => {
+                    return Err(DownloadError::Cancelled);
+                }
+                next_chunk = stream.next() => next_chunk,
+            };
+            let Some(next_chunk) = next_chunk else {
+                break;
+            };
+            let chunk = next_chunk.map_err(|e| DownloadError::Network {
                 reason: e.to_string(),
             })?;
 
-        if let Some(sink) = sink {
-            sink.on_event(DownloadEvent::Progress(DownloadProgress {
-                id: request.id.clone(),
-                downloaded_bytes: downloaded,
-                total_bytes,
-                status: DownloadStatus::Running,
-            }));
+            downloaded = downloaded.saturating_add(chunk.len() as u64);
+            if downloaded > max_allowed {
+                return Err(DownloadError::SizeLimitExceeded {
+                    max_bytes: max_allowed,
+                });
+            }
+
+            part_file
+                .write_all(&chunk)
+                .await
+                .map_err(|e| DownloadError::Io {
+                    reason: e.to_string(),
+                })?;
+
+            if let Some(sink) = sink {
+                sink.on_event(DownloadEvent::Progress(DownloadProgress {
+                    id: request.id.clone(),
+                    downloaded_bytes: downloaded,
+                    total_bytes,
+                    status: DownloadStatus::Running,
+                }));
+            }
         }
-    }
 
-    part_file.flush().await.map_err(|e| DownloadError::Io {
-        reason: e.to_string(),
-    })?;
-
-    tokio::fs::rename(&part_path, &target_path)
-        .await
-        .map_err(|e| DownloadError::Io {
+        part_file.flush().await.map_err(|e| DownloadError::Io {
             reason: e.to_string(),
         })?;
+        Ok(downloaded)
+    }
+    .await;
+    drop(part_file);
+    let downloaded = match transfer_result {
+        Ok(downloaded) => downloaded,
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&part_path).await;
+            return Err(error);
+        }
+    };
+
+    if cancellation_token.is_cancelled() {
+        let _ = tokio::fs::remove_file(&part_path).await;
+        return Err(DownloadError::Cancelled);
+    }
+
+    let target_path = match move_to_available_target(&part_path, &target_path).await {
+        Ok(path) => path,
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&part_path).await;
+            return Err(error);
+        }
+    };
+
+    if cancellation_token.is_cancelled() {
+        let _ = tokio::fs::remove_file(&target_path).await;
+        let _ = tokio::fs::remove_file(&part_path).await;
+        return Err(DownloadError::Cancelled);
+    }
+    let _ = tokio::fs::remove_file(&part_path).await;
 
     if let Some(sink) = sink {
         sink.on_event(DownloadEvent::Completed {
@@ -303,5 +353,41 @@ async fn download_once(
         created_at: request.created_at,
         started_at: Some(Utc::now()),
         completed_at: Some(Utc::now()),
+    })
+}
+
+async fn move_to_available_target(
+    part_path: &Path,
+    requested_target: &Path,
+) -> Result<std::path::PathBuf, DownloadError> {
+    let parent = requested_target.parent().unwrap_or_else(|| Path::new(""));
+    let stem = requested_target
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy();
+    let extension = requested_target
+        .extension()
+        .map(|value| format!(".{}", value.to_string_lossy()))
+        .unwrap_or_default();
+
+    for suffix in 0..10_000 {
+        let candidate = if suffix == 0 {
+            requested_target.to_path_buf()
+        } else {
+            parent.join(format!("{stem} ({suffix}){extension}"))
+        };
+        match tokio::fs::hard_link(part_path, &candidate).await {
+            Ok(()) => return Ok(candidate),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => {
+                return Err(DownloadError::Io {
+                    reason: error.to_string(),
+                });
+            }
+        }
+    }
+
+    Err(DownloadError::Io {
+        reason: "could not find an unused download filename".to_string(),
     })
 }
