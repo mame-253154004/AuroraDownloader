@@ -15,9 +15,9 @@ void main() {
         'aurora-download-test-',
       );
       server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      service = FileDownloadService(
+      service = FileDownloadService.forTesting(
         directory: directory,
-        allowLocalNetworkForTesting: true,
+        allowLocalNetwork: true,
       );
       await service.initialize();
     });
@@ -65,9 +65,9 @@ void main() {
         );
 
         await service.dispose();
-        service = FileDownloadService(
+        service = FileDownloadService.forTesting(
           directory: directory,
-          allowLocalNetworkForTesting: true,
+          allowLocalNetwork: true,
         );
         await service.initialize();
 
@@ -95,9 +95,9 @@ void main() {
     });
 
     test('blocks hostnames that resolve to local addresses', () async {
-      final productionService = FileDownloadService(
+      final productionService = FileDownloadService.forTesting(
         directory: directory,
-        resolveHostForTesting: (_) async => [InternetAddress.loopbackIPv4],
+        resolveHost: (_) async => [InternetAddress.loopbackIPv4],
       );
       await productionService.initialize();
       addTearDown(productionService.dispose);
@@ -114,13 +114,33 @@ void main() {
       expect(item.status, DownloadStatus.failed);
     });
 
+    test('blocks IPv6 protocol and transition ranges', () async {
+      final productionService = FileDownloadService.forTesting(
+        directory: directory,
+        resolveHost: (_) async => [InternetAddress('2001:0:1::1')],
+      );
+      await productionService.initialize();
+      addTearDown(productionService.dispose);
+      final error = productionService.watchErrors().first.timeout(
+        const Duration(seconds: 5),
+      );
+
+      await productionService.enqueueUrl('https://blocked-v6.example/file');
+
+      expect(await error, contains('blocked local or reserved address'));
+      final item = (await productionService.watchDownloads().firstWhere(
+        (items) => items.single.status == DownloadStatus.failed,
+      )).single;
+      expect(item.status, DownloadStatus.failed);
+    });
+
     test('connects to the address returned by host validation', () async {
       await service.dispose();
       var resolutions = 0;
-      service = FileDownloadService(
+      service = FileDownloadService.forTesting(
         directory: directory,
-        allowLocalNetworkForTesting: true,
-        resolveHostForTesting: (host) async {
+        allowLocalNetwork: true,
+        resolveHost: (host) async {
           expect(host, 'pinned.example');
           resolutions++;
           return [InternetAddress.loopbackIPv4];
@@ -291,6 +311,65 @@ void main() {
       expect(
         await File('${directory.path}/_escape.bin').readAsString(),
         'existing',
+      );
+    });
+
+    test('sanitizes dot-only file names', () async {
+      server.listen((request) async {
+        request.response
+          ..statusCode = HttpStatus.ok
+          ..headers.contentLength = 4;
+        request.response.add('data'.codeUnits);
+        await request.response.close();
+      });
+
+      final completion = service
+          .watchDownloads()
+          .firstWhere(
+            (items) =>
+                items.any((item) => item.status == DownloadStatus.completed),
+          )
+          .timeout(const Duration(seconds: 5));
+      await service.enqueueUrl(
+        'http://127.0.0.1:${server.port}/ignored',
+        fileName: ' .. ',
+      );
+
+      expect((await completion).single.fileName, 'download.bin');
+    });
+
+    test('reports and enforces the configured size limit', () async {
+      await service.dispose();
+      service = FileDownloadService.forTesting(
+        directory: directory,
+        maxDownloadBytes: 3,
+        allowLocalNetwork: true,
+      );
+      await service.initialize();
+      server.listen((request) async {
+        request.response
+          ..statusCode = HttpStatus.ok
+          ..headers.contentLength = 4;
+        request.response.add('data'.codeUnits);
+        await request.response.close();
+      });
+
+      final error = service.watchErrors().first.timeout(
+        const Duration(seconds: 5),
+      );
+      await service.enqueueUrl(
+        'http://127.0.0.1:${server.port}/ignored',
+        fileName: ' .. ',
+      );
+
+      expect(await error, contains('maximum of 3 bytes'));
+      final item = (await service.watchDownloads().firstWhere(
+        (items) => items.single.status == DownloadStatus.failed,
+      )).single;
+      expect(item.status, DownloadStatus.failed);
+      expect(
+        directory.listSync().where((entity) => entity.path.endsWith('.part')),
+        isEmpty,
       );
     });
   });
