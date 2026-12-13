@@ -1,13 +1,14 @@
 # AuroraDownloader
 
-AuroraDownloader, **Windows / Android / iOS** hedefli, gizlilik ve güvenlik odaklı, Flutter + Rust tabanlı açık kaynak bir indirme yöneticisi için ilk monorepo temelidir.
+AuroraDownloader, **Windows / Android / iOS** hedefli, gizlilik ve güvenlik odaklı, Flutter + Rust tabanlı açık kaynak bir indirme yöneticisidir.
 
 > Bu bootstrap aşamasında sosyal medya extractor'ları, DRM/erişim kontrolü aşma, cookie theft veya yetkisiz erişim özellikleri **yoktur**.
 
 ## Amaç
 - Yerel-first (serverless) indirme deneyimi
 - Flutter UI + Rust çekirdek mimarisi
-- Güvenli URL politikası, dosya güvenliği ve test edilebilir modüler tasarım
+- HTTP(S) dosyaları için Flutter uygulamasında indirme, ilerleme, iptal ve kalıcı geçmiş
+- Rust çekirdeğinde ayrıca güvenli URL politikası, dosya güvenliği ve test edilebilir modüler tasarım
 
 ## Tehdit modeli özeti
 Bu sürümde aşağıdaki risklere ilk katman koruma eklenmiştir:
@@ -16,7 +17,9 @@ Bu sürümde aşağıdaki risklere ilk katman koruma eklenmiştir:
 - Güvensiz dosya adları ve path traversal denemeleri
 - Sınırsız redirect ve dosya boyutu riskleri için konfigürasyon modeli
 
-TODO (planlı): DNS çözümleme ve anti-rebinding kontrolleri.
+Flutter indirme servisi DNS sonuçlarını doğrular ve gerçek soket bağlantısını
+doğrulanmış adrese sabitler; proxy bağlantıları kapalıdır. Rust çekirdeğine bu
+DNS/anti-rebinding korumasının eklenmesi hâlâ planlanmaktadır.
 
 ## Kapsam dışı özellikler
 - DRM bypass
@@ -26,9 +29,11 @@ TODO (planlı): DNS çözümleme ve anti-rebinding kontrolleri.
 - Platform koruması aşma
 
 ## Repository yapısı
-- `apps/flutter_app/`: Flutter UI kabuğu (Home/Add, Downloads, Settings/Privacy, About)
+- `apps/flutter_app/`: Yerel dosya kaydı, HTTP(S) indirme, geçmiş, iptal ve paylaşma içeren Flutter uygulaması
 - `rust/core/`: Rust çekirdeği (model, URL policy, downloader, bellek ve SQLite storage)
 - `docs/`: bridge ve platform notları
+
+Flutter uygulaması şu anda indirme işini yerel Dart `HttpClient` servisiyle yürütür. Rust SQLite deposu ve indirme motoru ayrı çekirdek bileşenleridir; Flutter-Rust native bridge henüz uygulama başlangıcına bağlanmamıştır.
 
 ## Kurulum
 ### Gereksinimler
@@ -45,11 +50,11 @@ cargo test --workspace
 ### Flutter (SDK kuruluysa)
 ```bash
 cd apps/flutter_app
-flutter create . --platforms=windows,android,ios
 flutter pub get
 dart format lib
 flutter analyze
 flutter test
+flutter build apk --debug
 ```
 
 ## Geliştirme komutları
@@ -78,8 +83,9 @@ flutter test
 1. FRB gerçek kod üretimi ve native library packaging
 2. Android foreground service entegrasyonu
 3. iOS URLSession background download entegrasyonu
-4. [x] Kalıcı storage (SQLite-backed repository ve schema versioning)
-5. Pause/resume için güvenli metadata tasarımı ve uygulaması
+4. [x] Rust çekirdeğinde SQLite kalıcı storage ve schema versioning
+5. Güvenli pause/resume ve mobilde arka plan indirme
+6. Flutter-Rust bridge ve native library packaging
 
 ## Testler
 - URL policy birim testleri
