@@ -135,10 +135,10 @@ class FileDownloadService implements DownloadService {
   }) {
     return FileDownloadService._(
       directory: directory,
-      httpClient: HttpClient(),
+      _httpClient: HttpClient(),
       maxDownloadBytes: maxDownloadBytes,
-      allowLocalNetwork: false,
-      resolveHost: InternetAddress.lookup,
+      _allowLocalNetwork: false,
+      _resolveHost: InternetAddress.lookup,
     );
   }
 
@@ -152,22 +152,20 @@ class FileDownloadService implements DownloadService {
   }) {
     return FileDownloadService._(
       directory: directory,
-      httpClient: httpClient ?? HttpClient(),
+      _httpClient: httpClient ?? HttpClient(),
       maxDownloadBytes: maxDownloadBytes,
-      allowLocalNetwork: allowLocalNetwork,
-      resolveHost: resolveHost ?? InternetAddress.lookup,
+      _allowLocalNetwork: allowLocalNetwork,
+      _resolveHost: resolveHost ?? InternetAddress.lookup,
     );
   }
 
   FileDownloadService._({
     required Directory directory,
-    required HttpClient httpClient,
+    required this._httpClient,
     required this.maxDownloadBytes,
-    required bool allowLocalNetwork,
-    required HostResolverForTesting resolveHost,
-  }) : _httpClient = httpClient,
-       _resolveHost = resolveHost,
-       _allowLocalNetwork = allowLocalNetwork {
+    required this._allowLocalNetwork,
+    required this._resolveHost,
+  }) {
     if (maxDownloadBytes <= 0) {
       throw ArgumentError.value(
         maxDownloadBytes,
